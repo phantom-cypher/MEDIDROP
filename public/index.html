@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MEDIDROP — Pharmacy Delivery &amp; Prescription Platform</title>
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark">+</span>
+        <span>MEDIDROP</span>
+      </a>
+      <nav class="nav-links">
+        <a class="nav-link active" href="/">Overview</a>
+        <a class="nav-link" href="/pharmacist.html">Pharmacist Portal</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <h1>MEDIDROP Starter Workspace</h1>
+      <p>
+        Medication delivery and prescription verification platform built with Express.js, SQLite,
+        and vanilla HTML/CSS/JavaScript. Explore the active Pharmacist Portal or extend the planned
+        Patient and Delivery modules.
+      </p>
+      <a class="btn btn-primary" href="/pharmacist.html">Open Pharmacist Portal</a>
+    </section>
+
+    <section class="grid-3">
+      <article class="card">
+        <span class="badge badge-active">Starter Ready</span>
+        <h2 style="margin:0.6rem 0 0.4rem;">Pharmacist Portal</h2>
+        <p style="margin:0 0 1rem;color:var(--ink-muted);font-size:0.92rem;">
+          Review incoming prescriptions, approve or reject with clinical notes, dispense orders,
+          and update pharmacy medication stock.
+        </p>
+        <a class="btn btn-outline btn-sm" href="/pharmacist.html">Launch Portal</a>
+      </article>
+
+      <article class="card">
+        <span class="badge badge-planned">Planned Stub</span>
+        <h2 style="margin:0.6rem 0 0.4rem;">Patient Portal</h2>
+        <p style="margin:0;color:var(--ink-muted);font-size:0.92rem;">
+          Browse OTC &amp; prescription medications, upload prescriptions, and place verified orders.
+          Stub route: <code>src/routes/patient.js</code>.
+        </p>
+      </article>
+
+      <article class="card">
+        <span class="badge badge-planned">Planned Stub</span>
+        <h2 style="margin:0.6rem 0 0.4rem;">Delivery Tracking</h2>
+        <p style="margin:0;color:var(--ink-muted);font-size:0.92rem;">
+          Assign couriers and track live handoff milestones from preparation to doorstep delivery.
+          Stub route: <code>src/routes/deliveries.js</code>.
+        </p>
+      </article>
+    </section>
+  </main>
+</body>
+</html>
