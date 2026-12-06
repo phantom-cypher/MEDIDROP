@@ -1,13 +1,16 @@
 const express = require('express');
+const { createAuthHelpers } = require('../middleware/auth');
 
 const REVIEW_STATUSES = new Set(['approved', 'rejected', 'dispensed']);
 
 /**
  * Pharmacist portal routes: prescription verification queue and medication inventory.
+ * Restricted to authenticated `pharmacist` accounts.
  * @param {import('node:sqlite').DatabaseSync} db
  */
 function createPharmacistRouter(db) {
   const router = express.Router();
+  const { requireAuth, requireRole } = createAuthHelpers(db);
 
   const listRxStmt = db.prepare(`
     SELECT
@@ -46,6 +49,8 @@ function createPharmacistRouter(db) {
   );
   const listMedsStmt = db.prepare('SELECT * FROM medications ORDER BY name ASC');
   const updateStockStmt = db.prepare('UPDATE medications SET stock = ? WHERE id = ?');
+
+  router.use(requireAuth, requireRole('pharmacist'));
 
   router.get('/prescriptions', (req, res) => {
     const status = typeof req.query.status === 'string' ? req.query.status.trim() : 'all';

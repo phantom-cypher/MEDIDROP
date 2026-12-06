@@ -1,28 +1,5 @@
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function formatPrice(cents) {
-  return `$${(Number(cents || 0) / 100).toFixed(2)}`;
-}
-
-async function apiFetch(url, options = {}) {
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(options.headers || {}),
-    },
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error || 'Request failed');
-  return data;
-}
+import { apiFetch, escapeHtml, formatPrice, showToast } from './api.js';
+import { initHeader } from './layout.js';
 
 async function loadPrescriptions() {
   const status = document.getElementById('rx-filter').value;
@@ -87,9 +64,10 @@ async function loadPrescriptions() {
             pharmacistNotes: noteInput.value.trim(),
           }),
         });
+        showToast(`Prescription marked ${nextStatus}`);
         await Promise.all([loadPrescriptions(), loadMedications()]);
       } catch (err) {
-        alert(err.message);
+        showToast(err.message, 'error');
       }
     });
   });
@@ -133,14 +111,69 @@ async function loadMedications() {
           method: 'PATCH',
           body: JSON.stringify({ stock: Number(input.value) }),
         });
+        showToast('Inventory updated');
         await Promise.all([loadPrescriptions(), loadMedications()]);
       } catch (err) {
-        alert(err.message);
+        showToast(err.message, 'error');
       }
     });
   });
 }
 
-document.getElementById('rx-filter').addEventListener('change', loadPrescriptions);
+const user = await initHeader('pharmacist');
+const root = document.getElementById('pharmacist-root');
 
-await Promise.all([loadPrescriptions(), loadMedications()]);
+if (!user || user.role !== 'pharmacist') {
+  root.innerHTML = `
+    <div class="card" style="max-width:520px;margin:1.5rem auto;text-align:center;">
+      <h1 style="margin:0 0 0.5rem;font-size:1.35rem;">Pharmacist Access Required</h1>
+      <p style="margin:0 0 1.2rem;color:var(--ink-muted);">
+        Sign in with a verified pharmacist account (demo: <code>nadia.rx@medidrop.local</code>) to verify prescriptions and manage stock.
+      </p>
+      <a class="btn btn-primary" href="/auth.html?next=/pharmacist.html">Sign In as Pharmacist</a>
+    </div>
+  `;
+} else {
+  root.innerHTML = `
+    <section class="card">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0.75rem;margin-bottom:1rem;">
+        <div>
+          <h1 style="margin:0;font-size:1.35rem;">Prescription Verification Queue</h1>
+          <p style="margin:0.2rem 0 0;color:var(--ink-muted);font-size:0.9rem;">
+            Verify prescriber details, approve or reject requests, and dispense verified prescriptions.
+          </p>
+        </div>
+        <select class="select" id="rx-filter" style="width:170px;">
+          <option value="all">All statuses</option>
+          <option value="pending">Pending</option>
+          <option value="approved">Approved</option>
+          <option value="dispensed">Dispensed</option>
+          <option value="rejected">Rejected</option>
+        </select>
+      </div>
+      <div class="rx-list" id="rx-list"></div>
+    </section>
+
+    <section class="card">
+      <h2 style="margin:0 0 0.9rem;font-size:1.2rem;">Medication Inventory</h2>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Medication</th>
+              <th>Dosage</th>
+              <th>Type</th>
+              <th>Price</th>
+              <th>Stock</th>
+              <th>Update</th>
+            </tr>
+          </thead>
+          <tbody id="med-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  `;
+
+  document.getElementById('rx-filter').addEventListener('change', loadPrescriptions);
+  await Promise.all([loadPrescriptions(), loadMedications()]);
+}

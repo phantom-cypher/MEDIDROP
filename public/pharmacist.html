@@ -7,59 +7,9 @@
   <link rel="stylesheet" href="/css/styles.css" />
 </head>
 <body>
-  <header class="site-header">
-    <div class="container header-inner">
-      <a class="brand" href="/">
-        <span class="brand-mark">+</span>
-        <span>MEDIDROP</span>
-      </a>
-      <nav class="nav-links">
-        <a class="nav-link" href="/">Overview</a>
-        <a class="nav-link active" href="/pharmacist.html">Pharmacist Portal</a>
-      </nav>
-    </div>
-  </header>
+  <header id="site-header"></header>
 
-  <main class="container" style="padding:1.75rem 0 3rem;display:grid;gap:1.5rem;">
-    <section class="card">
-      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0.75rem;margin-bottom:1rem;">
-        <div>
-          <h1 style="margin:0;font-size:1.35rem;">Prescription Verification Queue</h1>
-          <p style="margin:0.2rem 0 0;color:var(--ink-muted);font-size:0.9rem;">
-            Verify prescriber details, approve or reject requests, and dispense verified prescriptions.
-          </p>
-        </div>
-        <select class="select" id="rx-filter" style="width:170px;">
-          <option value="all">All statuses</option>
-          <option value="pending">Pending</option>
-          <option value="approved">Approved</option>
-          <option value="dispensed">Dispensed</option>
-          <option value="rejected">Rejected</option>
-        </select>
-      </div>
-
-      <div class="rx-list" id="rx-list"></div>
-    </section>
-
-    <section class="card">
-      <h2 style="margin:0 0 0.9rem;font-size:1.2rem;">Medication Inventory</h2>
-      <div style="overflow-x:auto;">
-        <table>
-          <thead>
-            <tr>
-              <th>Medication</th>
-              <th>Dosage</th>
-              <th>Type</th>
-              <th>Price</th>
-              <th>Stock</th>
-              <th>Update</th>
-            </tr>
-          </thead>
-          <tbody id="med-tbody"></tbody>
-        </table>
-      </div>
-    </section>
-  </main>
+  <main class="container" id="pharmacist-root" style="padding:1.75rem 0 3rem;display:grid;gap:1.5rem;"></main>
 
   <script type="module" src="/js/pharmacist.js"></script>
 </body>

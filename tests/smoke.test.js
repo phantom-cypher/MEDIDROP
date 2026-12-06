@@ -11,18 +11,22 @@ async function startTestServer() {
   return { server, db, baseUrl: `http://127.0.0.1:${port}` };
 }
 
-test('health check and planned module status endpoints respond', async () => {
+function extractCookie(res) {
+  const setCookie = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+  const raw = setCookie.find((c) => c.startsWith('medidrop_token='));
+  return raw ? raw.split(';')[0] : '';
+}
+
+test('health check and static HTML pages respond', async () => {
   const { server, db, baseUrl } = await startTestServer();
   try {
     const health = await (await fetch(`${baseUrl}/api/health`)).json();
     assert.equal(health.ok, true);
     assert.equal(health.service, 'medidrop');
 
-    for (const mod of ['auth', 'patient', 'deliveries']) {
-      const res = await fetch(`${baseUrl}/api/${mod}/status`);
-      assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.module, mod);
+    for (const page of ['/', '/auth.html', '/patient.html', '/pharmacist.html']) {
+      const res = await fetch(`${baseUrl}${page}`);
+      assert.equal(res.status, 200, `Expected 200 for ${page}`);
     }
   } finally {
     await new Promise((r) => server.close(r));
@@ -30,62 +34,159 @@ test('health check and planned module status endpoints respond', async () => {
   }
 });
 
-test('pharmacist prescription verification, dispensing stock decrement, and inventory update', async () => {
+test('role-based auth blocks unauthorized access and enforces pharmacist license', async () => {
   const { server, db, baseUrl } = await startTestServer();
   try {
-    const rxListRes = await fetch(`${baseUrl}/api/pharmacist/prescriptions?status=pending`);
-    assert.equal(rxListRes.status, 200);
-    const { prescriptions } = await rxListRes.json();
-    assert.equal(prescriptions.length, 2);
+    const unauthPharm = await fetch(`${baseUrl}/api/pharmacist/prescriptions`);
+    assert.equal(unauthPharm.status, 401);
 
-    const target = prescriptions[0];
-    const initialStock = target.medication_stock;
+    const noLicensePharm = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'No License',
+        email: 'nolicense@medidrop.local',
+        role: 'pharmacist',
+        password: 'password123',
+      }),
+    });
+    assert.equal(noLicensePharm.status, 400);
 
-    // Approve prescription
+    const patientLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'kwame@medidrop.local',
+        password: 'password123',
+      }),
+    });
+    assert.equal(patientLogin.status, 200);
+    const patientCookie = extractCookie(patientLogin);
+
+    // Patient cannot access pharmacist queue
+    const forbidden = await fetch(`${baseUrl}/api/pharmacist/prescriptions`, {
+      headers: { Cookie: patientCookie },
+    });
+    assert.equal(forbidden.status, 403);
+  } finally {
+    await new Promise((r) => server.close(r));
+    db.close();
+  }
+});
+
+test('end-to-end patient Rx submission, pharmacist approval, and verified order checkout', async () => {
+  const { server, db, baseUrl } = await startTestServer();
+  try {
+    // Register a fresh patient
+    const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Ama Darko',
+        email: 'ama@medidrop.local',
+        role: 'patient',
+        password: 'password123',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const amaCookie = extractCookie(regRes);
+
+    // Log in as Pharmacist
+    const pharmLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'nadia.rx@medidrop.local',
+        password: 'password123',
+      }),
+    });
+    assert.equal(pharmLogin.status, 200);
+    const pharmCookie = extractCookie(pharmLogin);
+
+    // Fetch catalog
+    const { medications } = await (
+      await fetch(`${baseUrl}/api/patient/medications`)
+    ).json();
+    const rxMed = medications.find((m) => m.requires_rx === 1);
+    const otcMed = medications.find((m) => m.requires_rx === 0);
+    assert.ok(rxMed && otcMed);
+
+    // Ordering Rx med without approved Rx is rejected (403)
+    const blockedOrder = await fetch(`${baseUrl}/api/patient/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: amaCookie },
+      body: JSON.stringify({
+        items: [{ medicationId: rxMed.id, quantity: 1 }],
+        deliveryAddress: '14 Independence Ave, Accra',
+      }),
+    });
+    assert.equal(blockedOrder.status, 403);
+
+    // Patient submits Rx
+    const submitRx = await fetch(`${baseUrl}/api/patient/prescriptions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: amaCookie },
+      body: JSON.stringify({
+        medicationId: rxMed.id,
+        prescriberName: 'Dr. Mensah',
+        notes: 'Take daily',
+      }),
+    });
+    assert.equal(submitRx.status, 201);
+    const submittedRx = (await submitRx.json()).prescription;
+    assert.equal(submittedRx.status, 'pending');
+
+    // Pharmacist approves Rx
     const approveRes = await fetch(
-      `${baseUrl}/api/pharmacist/prescriptions/${target.id}/review`,
+      `${baseUrl}/api/pharmacist/prescriptions/${submittedRx.id}/review`,
       {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Cookie: pharmCookie },
         body: JSON.stringify({
           status: 'approved',
-          pharmacistNotes: 'Verified dosage and prescriber.',
+          pharmacistNotes: 'Verified valid Rx',
         }),
       }
     );
     assert.equal(approveRes.status, 200);
-    const approved = (await approveRes.json()).prescription;
-    assert.equal(approved.status, 'approved');
+    assert.equal((await approveRes.json()).prescription.status, 'approved');
 
-    // Dispense prescription -> decrements stock by 1
-    const dispenseRes = await fetch(
-      `${baseUrl}/api/pharmacist/prescriptions/${target.id}/review`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: 'dispensed',
-          pharmacistNotes: 'Packed for courier.',
-        }),
-      }
-    );
-    assert.equal(dispenseRes.status, 200);
-    const dispensed = (await dispenseRes.json()).prescription;
-    assert.equal(dispensed.status, 'dispensed');
-    assert.equal(dispensed.medication_stock, initialStock - 1);
+    // Patient places order for approved Rx med + OTC med
+    const orderRes = await fetch(`${baseUrl}/api/patient/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: amaCookie },
+      body: JSON.stringify({
+        items: [
+          { medicationId: rxMed.id, quantity: 1 },
+          { medicationId: otcMed.id, quantity: 2 },
+        ],
+        deliveryAddress: '14 Independence Ave, Accra',
+      }),
+    });
+    assert.equal(orderRes.status, 201);
+    const { order } = await orderRes.json();
+    assert.equal(order.total_cents, rxMed.price_cents + otcMed.price_cents * 2);
+    assert.equal(order.delivery_status, 'assigned');
 
-    // Direct stock adjustment
-    const stockRes = await fetch(
-      `${baseUrl}/api/pharmacist/medications/${target.medication_id}/stock`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ stock: 100 }),
-      }
+    // Verify prescription is now dispensed and stock decremented
+    const amaRxList = await (
+      await fetch(`${baseUrl}/api/patient/prescriptions`, {
+        headers: { Cookie: amaCookie },
+      })
+    ).json();
+    assert.equal(amaRxList.prescriptions[0].status, 'dispensed');
+
+    const { medications: afterMeds } = await (
+      await fetch(`${baseUrl}/api/patient/medications`)
+    ).json();
+    assert.equal(
+      afterMeds.find((m) => m.id === rxMed.id).stock,
+      rxMed.stock - 1
     );
-    assert.equal(stockRes.status, 200);
-    const medData = await stockRes.json();
-    assert.equal(medData.medication.stock, 100);
+    assert.equal(
+      afterMeds.find((m) => m.id === otcMed.id).stock,
+      otcMed.stock - 2
+    );
   } finally {
     await new Promise((r) => server.close(r));
     db.close();
