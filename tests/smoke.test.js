@@ -151,7 +151,7 @@ test('end-to-end patient Rx submission, pharmacist approval, and verified order 
     assert.equal(approveRes.status, 200);
     assert.equal((await approveRes.json()).prescription.status, 'approved');
 
-    // Patient places order for approved Rx med + OTC med
+    // Patient places order for approved Rx med + OTC med with custom drop-off pin
     const orderRes = await fetch(`${baseUrl}/api/patient/orders`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: amaCookie },
@@ -161,12 +161,16 @@ test('end-to-end patient Rx submission, pharmacist approval, and verified order 
           { medicationId: otcMed.id, quantity: 2 },
         ],
         deliveryAddress: '14 Independence Ave, Accra',
+        destLat: 5.581,
+        destLng: -0.182,
       }),
     });
     assert.equal(orderRes.status, 201);
     const { order } = await orderRes.json();
     assert.equal(order.total_cents, rxMed.price_cents + otcMed.price_cents * 2);
     assert.equal(order.delivery_status, 'assigned');
+    assert.equal(order.dest_lat, 5.581);
+    assert.ok(order.eta_minutes > 0);
 
     // Verify prescription is now dispensed and stock decremented
     const amaRxList = await (
@@ -216,15 +220,27 @@ test('end-to-end patient Rx submission, pharmacist approval, and verified order 
     assert.equal((await claimRes.json()).delivery.courier_name, 'Tunde Adeyemi');
 
     const transitRes = await fetch(
-      `${baseUrl}/api/deliveries/${delivery.id}/status`,
+      `${baseUrl}/api/deliveries/${delivery.id}/location`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Cookie: courierCookie },
-        body: JSON.stringify({ status: 'in_transit' }),
+        body: JSON.stringify({ lat: 5.571, lng: -0.194 }),
       }
     );
     assert.equal(transitRes.status, 200);
-    assert.equal((await transitRes.json()).delivery.order_status, 'out_for_delivery');
+    const transitDelivery = (await transitRes.json()).delivery;
+    assert.equal(transitDelivery.order_status, 'out_for_delivery');
+    assert.equal(transitDelivery.courier_lat, 5.571);
+    assert.ok(transitDelivery.distance_km < delivery.distance_km);
+
+    // Advance route step
+    const advRes = await fetch(
+      `${baseUrl}/api/deliveries/${delivery.id}/advance-route`,
+      { method: 'POST', headers: { Cookie: courierCookie } }
+    );
+    assert.equal(advRes.status, 200);
+    const advDelivery = (await advRes.json()).delivery;
+    assert.ok(advDelivery.distance_km < transitDelivery.distance_km);
 
     const deliveredRes = await fetch(
       `${baseUrl}/api/deliveries/${delivery.id}/status`,
@@ -235,16 +251,19 @@ test('end-to-end patient Rx submission, pharmacist approval, and verified order 
       }
     );
     assert.equal(deliveredRes.status, 200);
-    assert.equal((await deliveredRes.json()).delivery.order_status, 'delivered');
+    const delivered = (await deliveredRes.json()).delivery;
+    assert.equal(delivered.order_status, 'delivered');
+    assert.equal(delivered.eta_minutes, 0);
 
-    // Patient sees live delivered status
-    const patientOrders = await (
-      await fetch(`${baseUrl}/api/patient/orders`, {
-        headers: { Cookie: amaCookie },
-      })
-    ).json();
-    assert.equal(patientOrders.orders[0].delivery_status, 'delivered');
-    assert.equal(patientOrders.orders[0].status, 'delivered');
+    // Patient sees live delivered status via tracking endpoint
+    const trackingRes = await fetch(
+      `${baseUrl}/api/patient/orders/${order.id}/tracking`,
+      { headers: { Cookie: amaCookie } }
+    );
+    assert.equal(trackingRes.status, 200);
+    const tracked = (await trackingRes.json()).order;
+    assert.equal(tracked.delivery_status, 'delivered');
+    assert.equal(tracked.courier_lat, 5.581);
   } finally {
     await new Promise((r) => server.close(r));
     db.close();

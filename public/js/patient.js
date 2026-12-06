@@ -1,7 +1,9 @@
 import { apiFetch, escapeHtml, formatPrice, showToast } from './api.js';
 import { initHeader } from './layout.js';
+import { renderDeliveryMap } from './map-widget.js';
 
 const CART_KEY = 'medidrop_patient_cart_v1';
+const PHARMACY_COORDS = { lat: 5.56, lng: -0.2057 };
 const DELIVERY_STEPS = [
   { key: 'assigned', label: 'Assigned' },
   { key: 'picked_up', label: 'Picked Up' },
@@ -34,6 +36,8 @@ const state = {
   category: 'All',
   rx: 'all',
   rxModalMed: null,
+  checkoutPin: { lat: 5.5745, lng: -0.1895 },
+  pollTimer: null,
 };
 
 function addToCart(med) {
@@ -219,6 +223,47 @@ function renderRxForm() {
   });
 }
 
+function renderCheckoutPinMap() {
+  const mapHost = document.getElementById('checkout-pin-map');
+  if (!mapHost) return;
+  renderDeliveryMap(mapHost, {
+    pharmacy: PHARMACY_COORDS,
+    destination: state.checkoutPin,
+    interactiveHint: 'Click map to set delivery drop-off pin',
+    height: 165,
+    onMapClick: (coords) => {
+      state.checkoutPin = coords;
+      renderCheckoutPinMap();
+    },
+  });
+}
+
+function renderOrderMaps() {
+  for (const order of state.orders) {
+    const mapHost = document.getElementById(`order-map-${order.id}`);
+    if (!mapHost) continue;
+    renderDeliveryMap(mapHost, {
+      pharmacy: {
+        lat: order.pharmacy_lat ?? PHARMACY_COORDS.lat,
+        lng: order.pharmacy_lng ?? PHARMACY_COORDS.lng,
+      },
+      courier:
+        order.courier_lat != null && order.courier_lng != null
+          ? { lat: order.courier_lat, lng: order.courier_lng }
+          : null,
+      destination:
+        order.dest_lat != null && order.dest_lng != null
+          ? { lat: order.dest_lat, lng: order.dest_lng }
+          : null,
+      status: order.delivery_status || 'assigned',
+      etaMinutes: order.eta_minutes ?? null,
+      distanceKm: order.distance_km ?? null,
+      interactiveHint: order.courier_name ? `Courier: ${order.courier_name}` : 'Awaiting courier',
+      height: 185,
+    });
+  }
+}
+
 function renderSidebar() {
   const side = document.getElementById('patient-sidebar');
   if (!side) return;
@@ -228,7 +273,7 @@ function renderSidebar() {
       <div class="card">
         <h2 style="margin:0 0 0.45rem;font-size:1.15rem;">Sign in as a Patient</h2>
         <p style="margin:0 0 1rem;color:var(--ink-muted);font-size:0.9rem;">
-          Sign in with a patient account to submit prescriptions, check out OTC or approved Rx orders, and track deliveries.
+          Sign in with a patient account to submit prescriptions, check out OTC or approved Rx orders, and track deliveries on the live map.
         </p>
         <a class="btn btn-primary" href="/auth.html?next=/patient.html">Sign In / Register</a>
       </div>
@@ -273,8 +318,9 @@ function renderSidebar() {
                 <span>Total</span>
                 <span>${formatPrice(totalCents)}</span>
               </div>
-              <form id="checkout-form" style="display:grid;gap:0.65rem;">
+              <form id="checkout-form" style="display:grid;gap:0.7rem;">
                 <input class="input" id="delivery-address" required minlength="5" placeholder="Delivery street address & apartment" />
+                <div id="checkout-pin-map"></div>
                 <button class="btn btn-primary" type="submit">Place Order</button>
               </form>
             `
@@ -308,22 +354,23 @@ function renderSidebar() {
       </section>
 
       <section class="card">
-        <h2 style="margin:0 0 0.75rem;font-size:1.1rem;">My Orders &amp; Delivery Tracking</h2>
+        <h2 style="margin:0 0 0.75rem;font-size:1.1rem;">Live Delivery Map &amp; Orders</h2>
         ${
           state.orders.length === 0
             ? '<div style="color:var(--ink-muted);font-size:0.88rem;">No orders placed yet.</div>'
             : `
-              <div style="display:grid;gap:0.75rem;">
+              <div style="display:grid;gap:0.9rem;">
                 ${state.orders
                   .map(
                     (o) => `
-                  <div style="padding:0.75rem;border-radius:var(--radius-sm);background:var(--surface-muted);font-size:0.85rem;">
+                  <div style="padding:0.75rem;border-radius:var(--radius-sm);background:var(--surface-muted);font-size:0.85rem;display:grid;gap:0.55rem;">
                     <div style="display:flex;justify-content:space-between;align-items:center;">
                       <strong>Order #${o.id}</strong>
                       <strong>${formatPrice(o.total_cents)}</strong>
                     </div>
-                    <div style="color:var(--ink-muted);margin-top:0.15rem;">${escapeHtml(o.delivery_address)}</div>
-                    ${renderDeliverySteps(o.delivery_status || 'assigned')}
+                    <div style="color:var(--ink-muted);">${escapeHtml(o.delivery_address)}</div>
+                    <div id="order-steps-${o.id}">${renderDeliverySteps(o.delivery_status || 'assigned')}</div>
+                    <div id="order-map-${o.id}"></div>
                   </div>
                 `
                   )
@@ -334,6 +381,9 @@ function renderSidebar() {
       </section>
     </div>
   `;
+
+  renderCheckoutPinMap();
+  renderOrderMaps();
 
   side.querySelectorAll('.cart-dec').forEach((btn) => {
     btn.addEventListener('click', () => updateCartQty(Number(btn.dataset.id), -1));
@@ -363,11 +413,13 @@ function renderSidebar() {
               quantity: c.quantity,
             })),
             deliveryAddress: document.getElementById('delivery-address').value.trim(),
+            destLat: state.checkoutPin.lat,
+            destLng: state.checkoutPin.lng,
           }),
         });
         state.cart = [];
         persistCart(state.cart);
-        showToast('Order placed!');
+        showToast('Order placed! Live map tracking started.');
         await refreshPatientData();
       } catch (err) {
         showToast(err.message, 'error');
@@ -385,6 +437,19 @@ async function loadCatalog() {
   state.medications = data.medications;
   state.categories = data.categories;
   renderCatalog();
+}
+
+async function refreshOrdersOnly() {
+  if (!state.user || state.user.role !== 'patient') return;
+  const ordData = await apiFetch('/api/patient/orders');
+  state.orders = ordData.orders;
+  for (const o of state.orders) {
+    const stepsEl = document.getElementById(`order-steps-${o.id}`);
+    if (stepsEl) {
+      stepsEl.innerHTML = renderDeliverySteps(o.delivery_status || 'assigned');
+    }
+  }
+  renderOrderMaps();
 }
 
 async function refreshPatientData() {
@@ -443,6 +508,14 @@ async function bootstrap() {
   });
 
   await refreshPatientData();
+
+  if (state.user && state.user.role === 'patient') {
+    state.pollTimer = setInterval(() => {
+      if (state.orders.some((o) => o.delivery_status !== 'delivered')) {
+        refreshOrdersOnly().catch(() => {});
+      }
+    }, 4000);
+  }
 }
 
 await bootstrap();

@@ -12,8 +12,9 @@ A collaborative full-stack application for **MEDIDROP**, a medication delivery a
   - Place OTC orders or pharmacist-approved Rx orders with persistent cart controls and live 4-step delivery tracking.
 - **Pharmacist Portal** (`src/routes/pharmacist.js`, `/pharmacist.html`):
   - Role-restricted verification queue (`pending` → `approved`, `rejected`, or `dispensed`) with clinical review notes and inventory stock controls.
-- **Courier Delivery Tracking** (`src/routes/deliveries.js`, `/courier.html`):
-  - Claim orders, assign couriers (pharmacist), and advance delivery milestones (`assigned` → `picked_up` → `in_transit` → `delivered`), syncing patient order status automatically.
+- **Courier Delivery Tracking & Live Map System** (`src/routes/deliveries.js`, `/courier.html`, `public/js/map-widget.js`):
+  - Claim orders, assign couriers (pharmacist), stream live GPS coordinates (`PATCH /api/deliveries/:id/location`), simulate/advance route progress (`POST /api/deliveries/:id/advance-route`), and advance milestones (`assigned` → `picked_up` → `in_transit` → `delivered`) with Haversine distance and ETA calculation.
+  - Interactive drop-off pin selector at patient checkout and auto-refreshing live delivery map in Patient Orders.
 
 ## Demo Accounts (Password: `password123`)
 

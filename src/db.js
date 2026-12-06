@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const bcrypt = require('bcryptjs');
 const { DatabaseSync } = require('node:sqlite');
+const { PHARMACY_HUB } = require('./geo');
 
 function seedInitialData(db) {
   const medCount = db.prepare('SELECT COUNT(*) AS count FROM medications').get().count;
@@ -175,11 +176,36 @@ function initDatabase(dbPath) {
       order_id INTEGER NOT NULL UNIQUE,
       courier_id INTEGER,
       status TEXT NOT NULL DEFAULT 'assigned' CHECK (status IN ('assigned', 'picked_up', 'in_transit', 'delivered')),
+      pharmacy_lat REAL NOT NULL DEFAULT ${PHARMACY_HUB.lat},
+      pharmacy_lng REAL NOT NULL DEFAULT ${PHARMACY_HUB.lng},
+      courier_lat REAL NOT NULL DEFAULT ${PHARMACY_HUB.lat},
+      courier_lng REAL NOT NULL DEFAULT ${PHARMACY_HUB.lng},
+      dest_lat REAL NOT NULL DEFAULT 5.5785,
+      dest_lng REAL NOT NULL DEFAULT -0.1842,
+      eta_minutes INTEGER NOT NULL DEFAULT 10,
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
       FOREIGN KEY (courier_id) REFERENCES users(id) ON DELETE SET NULL
     );
   `);
+
+  const existingCols = new Set(
+    db.prepare('PRAGMA table_info(deliveries)').all().map((c) => c.name)
+  );
+  const migrations = [
+    ['pharmacy_lat', `REAL NOT NULL DEFAULT ${PHARMACY_HUB.lat}`],
+    ['pharmacy_lng', `REAL NOT NULL DEFAULT ${PHARMACY_HUB.lng}`],
+    ['courier_lat', `REAL NOT NULL DEFAULT ${PHARMACY_HUB.lat}`],
+    ['courier_lng', `REAL NOT NULL DEFAULT ${PHARMACY_HUB.lng}`],
+    ['dest_lat', 'REAL NOT NULL DEFAULT 5.5785'],
+    ['dest_lng', 'REAL NOT NULL DEFAULT -0.1842'],
+    ['eta_minutes', 'INTEGER NOT NULL DEFAULT 10'],
+  ];
+  for (const [col, def] of migrations) {
+    if (!existingCols.has(col)) {
+      db.exec(`ALTER TABLE deliveries ADD COLUMN ${col} ${def};`);
+    }
+  }
 
   seedInitialData(db);
   return db;

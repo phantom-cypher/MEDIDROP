@@ -1,6 +1,12 @@
 const express = require('express');
 const crypto = require('node:crypto');
 const { createAuthHelpers } = require('../middleware/auth');
+const {
+  PHARMACY_HUB,
+  haversineKm,
+  estimateEtaMinutes,
+  geocodeAddressFallback,
+} = require('../geo');
 
 class OrderError extends Error {
   constructor(status, message) {
@@ -59,15 +65,49 @@ function createPatientRouter(db) {
     VALUES (?, ?, ?, ?)
   `);
   const insertDeliveryStmt = db.prepare(`
-    INSERT INTO deliveries (order_id, status)
-    VALUES (?, 'assigned')
+    INSERT INTO deliveries (
+      order_id, status, pharmacy_lat, pharmacy_lng, courier_lat, courier_lng, dest_lat, dest_lng, eta_minutes
+    )
+    VALUES (?, 'assigned', ?, ?, ?, ?, ?, ?, ?)
   `);
   const listOrdersStmt = db.prepare(`
-    SELECT o.*, d.status AS delivery_status
+    SELECT
+      o.*,
+      d.id AS delivery_id,
+      d.status AS delivery_status,
+      d.pharmacy_lat,
+      d.pharmacy_lng,
+      d.courier_lat,
+      d.courier_lng,
+      d.dest_lat,
+      d.dest_lng,
+      d.eta_minutes,
+      d.updated_at AS delivery_updated_at,
+      c.name AS courier_name
     FROM orders o
     LEFT JOIN deliveries d ON d.order_id = o.id
+    LEFT JOIN users c ON c.id = d.courier_id
     WHERE o.patient_id = ?
     ORDER BY o.id DESC
+  `);
+  const findOrderTrackingStmt = db.prepare(`
+    SELECT
+      o.*,
+      d.id AS delivery_id,
+      d.status AS delivery_status,
+      d.pharmacy_lat,
+      d.pharmacy_lng,
+      d.courier_lat,
+      d.courier_lng,
+      d.dest_lat,
+      d.dest_lng,
+      d.eta_minutes,
+      d.updated_at AS delivery_updated_at,
+      c.name AS courier_name
+    FROM orders o
+    LEFT JOIN deliveries d ON d.order_id = o.id
+    LEFT JOIN users c ON c.id = d.courier_id
+    WHERE o.id = ?
   `);
   const listOrderItemsStmt = db.prepare(`
     SELECT oi.*, m.name AS medication_name, m.dosage AS medication_dosage
@@ -170,12 +210,43 @@ function createPatientRouter(db) {
     }
   });
 
-  router.get('/orders', (req, res) => {
-    const orders = listOrdersStmt.all(req.user.id).map((order) => ({
+  function hydrateOrder(order) {
+    const distanceKm =
+      order.courier_lat != null && order.dest_lat != null
+        ? Number(
+            haversineKm(
+              order.courier_lat,
+              order.courier_lng,
+              order.dest_lat,
+              order.dest_lng
+            ).toFixed(2)
+          )
+        : null;
+    return {
       ...order,
+      distance_km: distanceKm,
       items: listOrderItemsStmt.all(order.id),
-    }));
+    };
+  }
+
+  router.get('/orders', (req, res) => {
+    const orders = listOrdersStmt.all(req.user.id).map(hydrateOrder);
     return res.json({ orders });
+  });
+
+  router.get('/orders/:id/tracking', (req, res) => {
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({ error: 'Invalid order ID' });
+    }
+    const order = findOrderTrackingStmt.get(orderId);
+    if (!order) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+    if (order.patient_id !== req.user.id) {
+      return res.status(403).json({ error: 'Access denied' });
+    }
+    return res.json({ order: hydrateOrder(order) });
   });
 
   router.post('/orders', (req, res) => {
@@ -183,6 +254,29 @@ function createPatientRouter(db) {
     const deliveryAddress =
       typeof req.body?.deliveryAddress === 'string' ? req.body.deliveryAddress.trim() : '';
     const requestedRxId = req.body?.prescriptionId ? Number(req.body.prescriptionId) : null;
+    const rawLat = req.body?.destLat;
+    const rawLng = req.body?.destLng;
+    const hasCustomCoords =
+      Number.isFinite(Number(rawLat)) &&
+      Number.isFinite(Number(rawLng)) &&
+      rawLat !== null &&
+      rawLng !== null &&
+      rawLat !== '' &&
+      rawLng !== '';
+
+    const fallbackCoords = geocodeAddressFallback(deliveryAddress);
+    const destLat = hasCustomCoords
+      ? Math.max(-90, Math.min(90, Number(rawLat)))
+      : fallbackCoords.lat;
+    const destLng = hasCustomCoords
+      ? Math.max(-180, Math.min(180, Number(rawLng)))
+      : fallbackCoords.lng;
+    const etaMinutes = estimateEtaMinutes(
+      PHARMACY_HUB.lat,
+      PHARMACY_HUB.lng,
+      destLat,
+      destLng
+    );
 
     if (rawItems.length === 0) {
       return res.status(400).json({ error: 'Your order cart is empty' });
@@ -276,22 +370,22 @@ function createPatientRouter(db) {
       for (const rxId of prescriptionsToDispense) {
         markRxDispensedStmt.run(rxId);
       }
-      insertDeliveryStmt.run(orderId);
+      insertDeliveryStmt.run(
+        orderId,
+        PHARMACY_HUB.lat,
+        PHARMACY_HUB.lng,
+        PHARMACY_HUB.lat,
+        PHARMACY_HUB.lng,
+        destLat,
+        destLng,
+        etaMinutes
+      );
 
       db.exec('COMMIT');
 
-      const createdOrder = db
-        .prepare(
-          `
-          SELECT o.*, d.status AS delivery_status
-          FROM orders o
-          LEFT JOIN deliveries d ON d.order_id = o.id
-          WHERE o.id = ?
-        `
-        )
-        .get(orderId);
+      const createdOrder = findOrderTrackingStmt.get(orderId);
       return res.status(201).json({
-        order: { ...createdOrder, items: listOrderItemsStmt.all(orderId) },
+        order: hydrateOrder(createdOrder),
       });
     } catch (err) {
       db.exec('ROLLBACK');

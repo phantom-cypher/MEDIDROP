@@ -357,3 +357,78 @@ th {
     grid-template-columns: 1fr;
   }
 }
+
+/* Delivery Map Widget */
+.map-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.map-hud {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.65rem;
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.78rem;
+}
+
+.map-hud-pill {
+  font-weight: 700;
+  color: var(--brand-hover);
+}
+
+.map-hud-hint {
+  color: var(--ink-muted);
+}
+
+.delivery-map-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.delivery-map-svg.clickable {
+  cursor: crosshair;
+}
+
+.map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.42rem 0.65rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+  background: var(--surface);
+}
+
+.map-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.dot-rx {
+  background: #0f2429;
+}
+
+.dot-courier {
+  background: #0d9488;
+}
+
+.dot-dest {
+  background: #b45309;
+}
