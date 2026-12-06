@@ -11,13 +11,29 @@ function signToken(user) {
   );
 }
 
+function parseCookieHeader(header = '') {
+  const cookies = {};
+  for (const part of String(header).split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) cookies[key] = decodeURIComponent(val);
+  }
+  return cookies;
+}
+
 function extractToken(req) {
   if (req.cookies && req.cookies[COOKIE_NAME]) {
     return req.cookies[COOKIE_NAME];
   }
-  const authHeader = req.get('authorization');
+  const authHeader = req.get?.('authorization');
   if (authHeader && authHeader.startsWith('Bearer ')) {
     return authHeader.slice(7).trim();
+  }
+  if (req.headers?.cookie) {
+    const parsed = parseCookieHeader(req.headers.cookie);
+    if (parsed[COOKIE_NAME]) return parsed[COOKIE_NAME];
   }
   return null;
 }
@@ -41,22 +57,24 @@ function createAuthHelpers(db) {
     'SELECT id, name, email, role, license_number, created_at FROM users WHERE id = ?'
   );
 
-  function requireAuth(req, res, next) {
+  function resolveUserFromRequest(req) {
     const token = extractToken(req);
-    if (!token) {
-      return res.status(401).json({ error: 'Authentication required' });
-    }
+    if (!token) return null;
     try {
       const payload = jwt.verify(token, JWT_SECRET);
-      const user = findUserById.get(payload.sub);
-      if (!user) {
-        return res.status(401).json({ error: 'User account not found' });
-      }
-      req.user = user;
-      return next();
+      return findUserById.get(payload.sub) || null;
     } catch {
-      return res.status(401).json({ error: 'Invalid or expired session' });
+      return null;
     }
+  }
+
+  function requireAuth(req, res, next) {
+    const user = resolveUserFromRequest(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    req.user = user;
+    return next();
   }
 
   function requireRole(...roles) {
@@ -74,7 +92,7 @@ function createAuthHelpers(db) {
     };
   }
 
-  return { requireAuth, requireRole };
+  return { resolveUserFromRequest, requireAuth, requireRole };
 }
 
 module.exports = {

@@ -19,7 +19,7 @@ class OrderError extends Error {
  * Patient portal routes: medication catalog, prescription submission, checkout, and order tracking.
  * @param {import('node:sqlite').DatabaseSync} db
  */
-function createPatientRouter(db) {
+function createPatientRouter(db, realtime) {
   const router = express.Router();
   const { requireAuth, requireRole } = createAuthHelpers(db);
 
@@ -384,6 +384,15 @@ function createPatientRouter(db) {
       db.exec('COMMIT');
 
       const createdOrder = findOrderTrackingStmt.get(orderId);
+      const deliveryRow = db.prepare('SELECT * FROM deliveries WHERE order_id = ?').get(orderId);
+      if (deliveryRow) {
+        realtime?.broadcastDeliveryUpdate({
+          ...deliveryRow,
+          delivery_address: createdOrder.delivery_address,
+          patient_name: req.user.name,
+          courier_name: null,
+        });
+      }
       return res.status(201).json({
         order: hydrateOrder(createdOrder),
       });

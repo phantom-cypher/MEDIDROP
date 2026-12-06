@@ -17,7 +17,7 @@ function mapOrderStatus(deliveryStatus) {
  * stream live GPS coordinates, advance routes, and update delivery milestones.
  * @param {import('node:sqlite').DatabaseSync} db
  */
-function createDeliveriesRouter(db) {
+function createDeliveriesRouter(db, realtime) {
   const router = express.Router();
   const { requireAuth, requireRole } = createAuthHelpers(db);
 
@@ -137,7 +137,9 @@ function createDeliveriesRouter(db) {
     }
 
     assignCourierStmt.run(req.user.id, deliveryId);
-    return res.json({ delivery: hydrateDelivery(findDeliveryByIdStmt.get(deliveryId)) });
+    const updated = hydrateDelivery(findDeliveryByIdStmt.get(deliveryId));
+    realtime?.broadcastDeliveryUpdate(updated);
+    return res.json({ delivery: updated });
   });
 
   router.patch('/:id/assign', requireRole('pharmacist'), (req, res) => {
@@ -154,7 +156,9 @@ function createDeliveriesRouter(db) {
     }
 
     assignCourierStmt.run(courierId, deliveryId);
-    return res.json({ delivery: hydrateDelivery(findDeliveryByIdStmt.get(deliveryId)) });
+    const updated = hydrateDelivery(findDeliveryByIdStmt.get(deliveryId));
+    realtime?.broadcastDeliveryUpdate(updated);
+    return res.json({ delivery: updated });
   });
 
   router.patch('/:id/location', (req, res) => {
@@ -208,7 +212,9 @@ function createDeliveriesRouter(db) {
       throw err;
     }
 
-    return res.json({ delivery: hydrateDelivery(findDeliveryByIdStmt.get(deliveryId)) });
+    const updated = hydrateDelivery(findDeliveryByIdStmt.get(deliveryId));
+    realtime?.broadcastDeliveryUpdate(updated);
+    return res.json({ delivery: updated });
   });
 
   router.post('/:id/advance-route', (req, res) => {
@@ -276,7 +282,9 @@ function createDeliveriesRouter(db) {
       throw err;
     }
 
-    return res.json({ delivery: hydrateDelivery(findDeliveryByIdStmt.get(deliveryId)) });
+    const updated = hydrateDelivery(findDeliveryByIdStmt.get(deliveryId));
+    realtime?.broadcastDeliveryUpdate(updated);
+    return res.json({ delivery: updated });
   });
 
   router.patch('/:id/status', (req, res) => {
@@ -345,7 +353,9 @@ function createDeliveriesRouter(db) {
       throw err;
     }
 
-    return res.json({ delivery: hydrateDelivery(findDeliveryByIdStmt.get(deliveryId)) });
+    const updated = hydrateDelivery(findDeliveryByIdStmt.get(deliveryId));
+    realtime?.broadcastDeliveryUpdate(updated);
+    return res.json({ delivery: updated });
   });
 
   return router;

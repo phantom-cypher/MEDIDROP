@@ -2,6 +2,7 @@ const path = require('node:path');
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const { initDatabase } = require('./db');
+const { createRealtimeHub } = require('./realtime');
 const { createPharmacistRouter } = require('./routes/pharmacist');
 const { createAuthRouter } = require('./routes/auth');
 const { createPatientRouter } = require('./routes/patient');
@@ -9,6 +10,7 @@ const { createDeliveriesRouter } = require('./routes/deliveries');
 
 function createApp(options = {}) {
   const db = initDatabase(options.dbPath);
+  const realtime = createRealtimeHub(db);
   const app = express();
 
   app.use(express.json());
@@ -20,8 +22,8 @@ function createApp(options = {}) {
 
   app.use('/api/pharmacist', createPharmacistRouter(db));
   app.use('/api/auth', createAuthRouter(db));
-  app.use('/api/patient', createPatientRouter(db));
-  app.use('/api/deliveries', createDeliveriesRouter(db));
+  app.use('/api/patient', createPatientRouter(db, realtime));
+  app.use('/api/deliveries', createDeliveriesRouter(db, realtime));
 
   app.use(express.static(path.join(__dirname, '..', 'public')));
 
@@ -34,7 +36,7 @@ function createApp(options = {}) {
     res.status(500).json({ error: 'Internal server error' });
   });
 
-  return { app, db };
+  return { app, db, realtime };
 }
 
 module.exports = { createApp };

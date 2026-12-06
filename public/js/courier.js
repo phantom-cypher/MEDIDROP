@@ -11,34 +11,132 @@ const STATUS_LABELS = {
 
 let currentUser = null;
 let couriers = [];
+let deliveriesCache = [];
+let ws = null;
+let wsConnected = false;
+let activeGpsWatch = null; // { deliveryId, watchId }
+let activeSimTimer = null; // { deliveryId, timerId }
 
-async function updateCourierCoords(deliveryId, lat, lng) {
-  try {
-    await apiFetch(`/api/deliveries/${deliveryId}/location`, {
-      method: 'PATCH',
-      body: JSON.stringify({ lat, lng }),
-    });
-    showToast(`Updated GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`);
-    await loadDeliveries();
-  } catch (err) {
-    showToast(err.message, 'error');
+function updateSocketBadge() {
+  const badge = document.getElementById('courier-ws-badge');
+  if (!badge) return;
+  badge.textContent = wsConnected ? 'Live GPS Connected' : 'Connecting GPS...';
+  badge.className = `badge ${wsConnected ? 'badge-approved' : 'badge-pending'}`;
+}
+
+function stopLiveGpsWatch() {
+  if (activeGpsWatch !== null) {
+    navigator.geolocation?.clearWatch(activeGpsWatch.watchId);
+    activeGpsWatch = null;
   }
 }
 
-async function loadDeliveries() {
-  const status = document.getElementById('delivery-filter').value;
-  const { deliveries } = await apiFetch(
-    `/api/deliveries?status=${encodeURIComponent(status)}`
-  );
-  const list = document.getElementById('delivery-list');
+function stopTripSimulation() {
+  if (activeSimTimer !== null) {
+    clearInterval(activeSimTimer.timerId);
+    activeSimTimer = null;
+  }
+}
 
-  if (!deliveries.length) {
+async function sendGpsUpdate(deliveryId, lat, lng) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'gps:update', deliveryId, lat, lng }));
+    return;
+  }
+  await apiFetch(`/api/deliveries/${deliveryId}/location`, {
+    method: 'PATCH',
+    body: JSON.stringify({ lat, lng }),
+  });
+  await loadDeliveries();
+}
+
+function toggleDeviceGpsWatch(deliveryId) {
+  if (activeGpsWatch && activeGpsWatch.deliveryId === deliveryId) {
+    stopLiveGpsWatch();
+    showToast('Stopped live GPS stream');
+    renderDeliveriesList();
+    return;
+  }
+
+  if (!navigator.geolocation) {
+    showToast('Device geolocation is not supported in this browser', 'error');
+    return;
+  }
+
+  stopLiveGpsWatch();
+  stopTripSimulation();
+
+  const watchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      sendGpsUpdate(deliveryId, pos.coords.latitude, pos.coords.longitude);
+    },
+    () => {
+      showToast('Unable to access device GPS — use Simulate Live Trip or click the map', 'error');
+      stopLiveGpsWatch();
+      renderDeliveriesList();
+    },
+    { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+  );
+
+  activeGpsWatch = { deliveryId, watchId };
+  showToast('Live GPS streaming started');
+  renderDeliveriesList();
+}
+
+function toggleTripSimulation(deliveryId) {
+  if (activeSimTimer && activeSimTimer.deliveryId === deliveryId) {
+    stopTripSimulation();
+    showToast('Stopped trip simulation');
+    renderDeliveriesList();
+    return;
+  }
+
+  stopLiveGpsWatch();
+  stopTripSimulation();
+
+  const timerId = setInterval(async () => {
+    const d = deliveriesCache.find((item) => item.id === deliveryId);
+    if (!d || d.status === 'delivered') {
+      stopTripSimulation();
+      renderDeliveriesList();
+      return;
+    }
+
+    const dLat = d.dest_lat - d.courier_lat;
+    const dLng = d.dest_lng - d.courier_lng;
+    const distApprox = Math.hypot(dLat, dLng);
+
+    if (distApprox < 0.0025) {
+      stopTripSimulation();
+      await apiFetch(`/api/deliveries/${deliveryId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'delivered' }),
+      });
+      showToast(`Order #${d.order_id} delivered!`);
+      return;
+    }
+
+    const nextLat = Number((d.courier_lat + dLat * 0.28).toFixed(5));
+    const nextLng = Number((d.courier_lng + dLng * 0.28).toFixed(5));
+    await sendGpsUpdate(deliveryId, nextLat, nextLng);
+  }, 1200);
+
+  activeSimTimer = { deliveryId, timerId };
+  showToast('Streaming live route GPS updates...');
+  renderDeliveriesList();
+}
+
+function renderDeliveriesList() {
+  const list = document.getElementById('delivery-list');
+  if (!list) return;
+
+  if (!deliveriesCache.length) {
     list.innerHTML =
       '<div style="color:var(--ink-muted);padding:1rem 0;">No deliveries match this filter. Once a patient places an order, it appears here automatically.</div>';
     return;
   }
 
-  list.innerHTML = deliveries
+  list.innerHTML = deliveriesCache
     .map((d) => {
       const badgeClass =
         d.status === 'delivered'
@@ -51,6 +149,8 @@ async function loadDeliveries() {
         currentUser.role === 'pharmacist' ||
         !d.courier_id ||
         d.courier_id === currentUser.id;
+      const isWatching = activeGpsWatch?.deliveryId === d.id;
+      const isSimulating = activeSimTimer?.deliveryId === d.id;
 
       return `
         <article class="card" style="box-shadow:none;background:var(--surface-muted);display:grid;gap:0.75rem;">
@@ -70,7 +170,7 @@ async function loadDeliveries() {
 
           <div style="font-size:0.86rem;">
             Items:
-            ${d.items
+            ${(d.items || [])
               .map(
                 (item) =>
                   `${escapeHtml(item.medication_name)} (${escapeHtml(item.medication_dosage)}) &times; ${item.quantity}`
@@ -103,8 +203,12 @@ async function loadDeliveries() {
             ${
               canUpdate
                 ? `
-                  <button class="btn btn-primary btn-sm advance-btn" data-id="${d.id}" type="button" ${d.status === 'delivered' ? 'disabled' : ''}>Advance Route</button>
-                  <button class="btn btn-outline btn-sm gps-btn" data-id="${d.id}" type="button" ${d.status === 'delivered' ? 'disabled' : ''}>Share Device GPS</button>
+                  <button class="btn ${isWatching ? 'btn-danger' : 'btn-primary'} btn-sm gps-watch-btn" data-id="${d.id}" type="button" ${d.status === 'delivered' ? 'disabled' : ''}>
+                    ${isWatching ? 'Stop Live GPS' : 'Start Live GPS'}
+                  </button>
+                  <button class="btn ${isSimulating ? 'btn-danger' : 'btn-outline'} btn-sm sim-trip-btn" data-id="${d.id}" type="button" ${d.status === 'delivered' ? 'disabled' : ''}>
+                    ${isSimulating ? 'Stop Trip' : 'Simulate Live Trip'}
+                  </button>
                   <button class="btn btn-outline btn-sm status-btn" data-id="${d.id}" data-status="picked_up" type="button" ${d.status === 'picked_up' || d.status === 'delivered' ? 'disabled' : ''}>Picked Up</button>
                   <button class="btn btn-outline btn-sm status-btn" data-id="${d.id}" data-status="in_transit" type="button" ${d.status === 'in_transit' || d.status === 'delivered' ? 'disabled' : ''}>In Transit</button>
                   <button class="btn btn-primary btn-sm status-btn" data-id="${d.id}" data-status="delivered" type="button" ${d.status === 'delivered' ? 'disabled' : ''}>Mark Delivered</button>
@@ -117,7 +221,7 @@ async function loadDeliveries() {
     })
     .join('');
 
-  for (const d of deliveries) {
+  for (const d of deliveriesCache) {
     const mapHost = document.getElementById(`courier-map-${d.id}`);
     if (!mapHost) continue;
     const canUpdate =
@@ -133,12 +237,12 @@ async function loadDeliveries() {
       distanceKm: d.distance_km,
       interactiveHint:
         canUpdate && d.status !== 'delivered'
-          ? 'Click anywhere on map to move courier GPS'
+          ? 'Click anywhere on map to stream GPS'
           : '',
       height: 210,
       onMapClick:
         canUpdate && d.status !== 'delivered'
-          ? (coords) => updateCourierCoords(d.id, coords.lat, coords.lng)
+          ? (coords) => sendGpsUpdate(d.id, coords.lat, coords.lng)
           : null,
     });
   }
@@ -173,32 +277,12 @@ async function loadDeliveries() {
     });
   });
 
-  list.querySelectorAll('.advance-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      try {
-        await apiFetch(`/api/deliveries/${Number(btn.dataset.id)}/advance-route`, {
-          method: 'POST',
-        });
-        showToast('Advanced courier along delivery route');
-        await loadDeliveries();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    });
+  list.querySelectorAll('.gps-watch-btn').forEach((btn) => {
+    btn.addEventListener('click', () => toggleDeviceGpsWatch(Number(btn.dataset.id)));
   });
 
-  list.querySelectorAll('.gps-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (!navigator.geolocation) {
-        showToast('Geolocation not supported by browser', 'error');
-        return;
-      }
-      const id = Number(btn.dataset.id);
-      navigator.geolocation.getCurrentPosition(
-        (pos) => updateCourierCoords(id, pos.coords.latitude, pos.coords.longitude),
-        () => showToast('Unable to read device GPS — click map or use Advance Route', 'error')
-      );
-    });
+  list.querySelectorAll('.sim-trip-btn').forEach((btn) => {
+    btn.addEventListener('click', () => toggleTripSimulation(Number(btn.dataset.id)));
   });
 
   list.querySelectorAll('.status-btn').forEach((btn) => {
@@ -214,6 +298,51 @@ async function loadDeliveries() {
         showToast(err.message, 'error');
       }
     });
+  });
+}
+
+async function loadDeliveries() {
+  const status = document.getElementById('delivery-filter').value;
+  const { deliveries } = await apiFetch(
+    `/api/deliveries?status=${encodeURIComponent(status)}`
+  );
+  deliveriesCache = deliveries;
+  renderDeliveriesList();
+}
+
+function connectWebSocket() {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+
+  ws.addEventListener('open', () => {
+    wsConnected = true;
+    updateSocketBadge();
+  });
+
+  ws.addEventListener('close', () => {
+    wsConnected = false;
+    updateSocketBadge();
+    setTimeout(connectWebSocket, 2500);
+  });
+
+  ws.addEventListener('message', (event) => {
+    try {
+      const msg = JSON.parse(event.data);
+      if (msg.type === 'delivery:updated' && msg.delivery) {
+        const idx = deliveriesCache.findIndex((d) => d.id === msg.delivery.id);
+        if (idx >= 0) {
+          deliveriesCache[idx] = {
+            ...deliveriesCache[idx],
+            ...msg.delivery,
+          };
+          renderDeliveriesList();
+        } else {
+          loadDeliveries().catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore malformed payloads
+    }
   });
 }
 
@@ -240,9 +369,12 @@ if (!currentUser || !['courier', 'pharmacist'].includes(currentUser.role)) {
     <section class="card">
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0.75rem;margin-bottom:1rem;">
         <div>
-          <h1 style="margin:0;font-size:1.35rem;">Courier Delivery Dispatch &amp; Live Map</h1>
+          <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+            <h1 style="margin:0;font-size:1.35rem;">Courier Delivery Dispatch &amp; Real-Time GPS</h1>
+            <span class="badge badge-pending" id="courier-ws-badge">Connecting GPS...</span>
+          </div>
           <p style="margin:0.2rem 0 0;color:var(--ink-muted);font-size:0.9rem;">
-            Claim pharmacy orders, click the map or press Advance Route to stream live GPS updates, and complete deliveries.
+            Stream live device GPS via WebSockets, simulate a live trip, or click the map to move the courier marker in real time.
           </p>
         </div>
         <select class="select" id="delivery-filter" style="width:175px;">
@@ -261,4 +393,5 @@ if (!currentUser || !['courier', 'pharmacist'].includes(currentUser.role)) {
     .getElementById('delivery-filter')
     .addEventListener('change', loadDeliveries);
   await loadDeliveries();
+  connectWebSocket();
 }

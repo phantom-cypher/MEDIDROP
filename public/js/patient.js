@@ -37,7 +37,8 @@ const state = {
   rx: 'all',
   rxModalMed: null,
   checkoutPin: { lat: 5.5745, lng: -0.1895 },
-  pollTimer: null,
+  ws: null,
+  wsConnected: false,
 };
 
 function addToCart(med) {
@@ -354,7 +355,12 @@ function renderSidebar() {
       </section>
 
       <section class="card">
-        <h2 style="margin:0 0 0.75rem;font-size:1.1rem;">Live Delivery Map &amp; Orders</h2>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.75rem;">
+          <h2 style="margin:0;font-size:1.1rem;">Live Delivery Map &amp; Orders</h2>
+          <span class="badge ${state.wsConnected ? 'badge-approved' : 'badge-pending'}" id="patient-ws-badge">
+            ${state.wsConnected ? 'Live GPS' : 'Connecting...'}
+          </span>
+        </div>
         ${
           state.orders.length === 0
             ? '<div style="color:var(--ink-muted);font-size:0.88rem;">No orders placed yet.</div>'
@@ -439,19 +445,6 @@ async function loadCatalog() {
   renderCatalog();
 }
 
-async function refreshOrdersOnly() {
-  if (!state.user || state.user.role !== 'patient') return;
-  const ordData = await apiFetch('/api/patient/orders');
-  state.orders = ordData.orders;
-  for (const o of state.orders) {
-    const stepsEl = document.getElementById(`order-steps-${o.id}`);
-    if (stepsEl) {
-      stepsEl.innerHTML = renderDeliverySteps(o.delivery_status || 'assigned');
-    }
-  }
-  renderOrderMaps();
-}
-
 async function refreshPatientData() {
   await loadCatalog();
   if (state.user && state.user.role === 'patient') {
@@ -461,10 +454,77 @@ async function refreshPatientData() {
     ]);
     state.prescriptions = rxData.prescriptions;
     state.orders = ordData.orders;
+    subscribeActiveOrders();
   }
   renderRxForm();
   renderCatalog();
   renderSidebar();
+}
+
+function subscribeActiveOrders() {
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+  for (const order of state.orders) {
+    state.ws.send(JSON.stringify({ type: 'track:order', orderId: order.id }));
+  }
+}
+
+function connectTrackingWebSocket() {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+  state.ws = ws;
+
+  ws.addEventListener('open', () => {
+    state.wsConnected = true;
+    const badge = document.getElementById('patient-ws-badge');
+    if (badge) {
+      badge.textContent = 'Live GPS';
+      badge.className = 'badge badge-approved';
+    }
+    subscribeActiveOrders();
+  });
+
+  ws.addEventListener('close', () => {
+    state.wsConnected = false;
+    const badge = document.getElementById('patient-ws-badge');
+    if (badge) {
+      badge.textContent = 'Reconnecting...';
+      badge.className = 'badge badge-pending';
+    }
+    setTimeout(connectTrackingWebSocket, 2500);
+  });
+
+  ws.addEventListener('message', (event) => {
+    try {
+      const msg = JSON.parse(event.data);
+      if (msg.type === 'delivery:updated' && msg.delivery) {
+        const d = msg.delivery;
+        const order = state.orders.find((o) => o.id === d.order_id);
+        if (!order) return;
+
+        const prevStatus = order.delivery_status;
+        order.delivery_status = d.status;
+        order.courier_lat = d.courier_lat;
+        order.courier_lng = d.courier_lng;
+        order.eta_minutes = d.eta_minutes;
+        order.distance_km = d.distance_km;
+        order.courier_name = d.courier_name;
+
+        const stepsEl = document.getElementById(`order-steps-${order.id}`);
+        if (stepsEl) {
+          stepsEl.innerHTML = renderDeliverySteps(order.delivery_status);
+        }
+        renderOrderMaps();
+
+        if (prevStatus !== d.status) {
+          showToast(
+            `Order #${order.id} is now ${d.status.replace('_', ' ')}`
+          );
+        }
+      }
+    } catch {
+      // Ignore malformed payloads
+    }
+  });
 }
 
 async function bootstrap() {
@@ -510,11 +570,7 @@ async function bootstrap() {
   await refreshPatientData();
 
   if (state.user && state.user.role === 'patient') {
-    state.pollTimer = setInterval(() => {
-      if (state.orders.some((o) => o.delivery_status !== 'delivered')) {
-        refreshOrdersOnly().catch(() => {});
-      }
-    }, 4000);
+    connectTrackingWebSocket();
   }
 }
 

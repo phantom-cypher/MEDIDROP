@@ -1,14 +1,21 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('node:http');
+const { WebSocket } = require('ws');
 const { createApp } = require('../src/app');
 
 async function startTestServer() {
-  const { app, db } = createApp({ dbPath: ':memory:' });
-  const server = await new Promise((resolve) => {
-    const srv = app.listen(0, '127.0.0.1', () => resolve(srv));
-  });
+  const { app, db, realtime } = createApp({ dbPath: ':memory:' });
+  const server = http.createServer(app);
+  realtime.attachServer(server);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
-  return { server, db, baseUrl: `http://127.0.0.1:${port}` };
+  return {
+    server,
+    db,
+    baseUrl: `http://127.0.0.1:${port}`,
+    wsUrl: `ws://127.0.0.1:${port}/ws`,
+  };
 }
 
 function extractCookie(res) {
@@ -265,6 +272,95 @@ test('end-to-end patient Rx submission, pharmacist approval, and verified order 
     assert.equal(tracked.delivery_status, 'delivered');
     assert.equal(tracked.courier_lat, 5.581);
   } finally {
+    await new Promise((r) => server.close(r));
+    db.close();
+  }
+});
+
+test('real-time WebSocket GPS stream updates patient map instantaneously', async () => {
+  const { server, db, baseUrl, wsUrl } = await startTestServer();
+  let wsPatient = null;
+  let wsCourier = null;
+  try {
+    const patientLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'kwame@medidrop.local', password: 'password123' }),
+    });
+    const patientCookie = extractCookie(patientLogin);
+
+    const courierLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'tunde.courier@medidrop.local',
+        password: 'password123',
+      }),
+    });
+    const courierCookie = extractCookie(courierLogin);
+
+    const { medications } = await (
+      await fetch(`${baseUrl}/api/patient/medications`)
+    ).json();
+    const otcMed = medications.find((m) => m.requires_rx === 0);
+
+    const orderRes = await fetch(`${baseUrl}/api/patient/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: patientCookie },
+      body: JSON.stringify({
+        items: [{ medicationId: otcMed.id, quantity: 1 }],
+        deliveryAddress: '10 Oxford Street, Osu',
+        destLat: 5.575,
+        destLng: -0.185,
+      }),
+    });
+    assert.equal(orderRes.status, 201);
+    const { order } = await orderRes.json();
+
+    const patientEvents = [];
+    wsPatient = new WebSocket(wsUrl, { headers: { Cookie: patientCookie } });
+    await new Promise((resolve, reject) => {
+      wsPatient.once('error', reject);
+      wsPatient.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        patientEvents.push(msg);
+        if (msg.type === 'connected') {
+          wsPatient.send(JSON.stringify({ type: 'track:order', orderId: order.id }));
+        } else if (msg.type === 'track:subscribed') {
+          resolve();
+        }
+      });
+    });
+
+    wsCourier = new WebSocket(wsUrl, { headers: { Cookie: courierCookie } });
+    await new Promise((resolve, reject) => {
+      wsCourier.once('error', reject);
+      wsCourier.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'connected') resolve();
+      });
+    });
+
+    // Courier streams a live GPS ping over WebSocket
+    wsCourier.send(
+      JSON.stringify({
+        type: 'gps:update',
+        deliveryId: order.delivery_id,
+        lat: 5.568,
+        lng: -0.195,
+      })
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    const gpsUpdate = patientEvents.find((e) => e.type === 'delivery:updated');
+    assert.ok(gpsUpdate, 'Expected patient to receive real-time GPS delivery:updated');
+    assert.equal(gpsUpdate.delivery.courier_lat, 5.568);
+    assert.equal(gpsUpdate.delivery.courier_lng, -0.195);
+    assert.equal(gpsUpdate.delivery.status, 'in_transit');
+  } finally {
+    if (wsPatient) wsPatient.close();
+    if (wsCourier) wsCourier.close();
     await new Promise((r) => server.close(r));
     db.close();
   }
