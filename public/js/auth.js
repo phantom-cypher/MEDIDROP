@@ -26,6 +26,8 @@ function redirectByRole(user) {
   }
   if (user.role === 'pharmacist') {
     window.location.href = '/pharmacist.html';
+  } else if (user.role === 'courier') {
+    window.location.href = '/courier.html';
   } else {
     window.location.href = '/patient.html';
   }
@@ -58,6 +60,11 @@ document.getElementById('demo-patient-btn').addEventListener('click', () => {
 
 document.getElementById('demo-pharm-btn').addEventListener('click', () => {
   document.getElementById('login-email').value = 'nadia.rx@medidrop.local';
+  document.getElementById('login-password').value = 'password123';
+});
+
+document.getElementById('demo-courier-btn').addEventListener('click', () => {
+  document.getElementById('login-email').value = 'tunde.courier@medidrop.local';
   document.getElementById('login-password').value = 'password123';
 });
 

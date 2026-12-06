@@ -24,7 +24,7 @@ test('health check and static HTML pages respond', async () => {
     assert.equal(health.ok, true);
     assert.equal(health.service, 'medidrop');
 
-    for (const page of ['/', '/auth.html', '/patient.html', '/pharmacist.html']) {
+    for (const page of ['/', '/auth.html', '/patient.html', '/pharmacist.html', '/courier.html']) {
       const res = await fetch(`${baseUrl}${page}`);
       assert.equal(res.status, 200, `Expected 200 for ${page}`);
     }
@@ -187,6 +187,64 @@ test('end-to-end patient Rx submission, pharmacist approval, and verified order 
       afterMeds.find((m) => m.id === otcMed.id).stock,
       otcMed.stock - 2
     );
+
+    // Courier logs in, claims delivery, and advances status to delivered
+    const courierLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'tunde.courier@medidrop.local',
+        password: 'password123',
+      }),
+    });
+    assert.equal(courierLogin.status, 200);
+    const courierCookie = extractCookie(courierLogin);
+
+    const deliveriesRes = await fetch(`${baseUrl}/api/deliveries`, {
+      headers: { Cookie: courierCookie },
+    });
+    assert.equal(deliveriesRes.status, 200);
+    const { deliveries } = await deliveriesRes.json();
+    assert.equal(deliveries.length, 1);
+    const delivery = deliveries[0];
+
+    const claimRes = await fetch(
+      `${baseUrl}/api/deliveries/${delivery.id}/claim`,
+      { method: 'POST', headers: { Cookie: courierCookie } }
+    );
+    assert.equal(claimRes.status, 200);
+    assert.equal((await claimRes.json()).delivery.courier_name, 'Tunde Adeyemi');
+
+    const transitRes = await fetch(
+      `${baseUrl}/api/deliveries/${delivery.id}/status`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: courierCookie },
+        body: JSON.stringify({ status: 'in_transit' }),
+      }
+    );
+    assert.equal(transitRes.status, 200);
+    assert.equal((await transitRes.json()).delivery.order_status, 'out_for_delivery');
+
+    const deliveredRes = await fetch(
+      `${baseUrl}/api/deliveries/${delivery.id}/status`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: courierCookie },
+        body: JSON.stringify({ status: 'delivered' }),
+      }
+    );
+    assert.equal(deliveredRes.status, 200);
+    assert.equal((await deliveredRes.json()).delivery.order_status, 'delivered');
+
+    // Patient sees live delivered status
+    const patientOrders = await (
+      await fetch(`${baseUrl}/api/patient/orders`, {
+        headers: { Cookie: amaCookie },
+      })
+    ).json();
+    assert.equal(patientOrders.orders[0].delivery_status, 'delivered');
+    assert.equal(patientOrders.orders[0].status, 'delivered');
   } finally {
     await new Promise((r) => server.close(r));
     db.close();

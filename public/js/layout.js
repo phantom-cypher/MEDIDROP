@@ -25,6 +25,7 @@ export async function initHeader(active = 'overview') {
           <a class="nav-link ${active === 'overview' ? 'active' : ''}" href="/">Overview</a>
           <a class="nav-link ${active === 'patient' ? 'active' : ''}" href="/patient.html">Patient Portal</a>
           <a class="nav-link ${active === 'pharmacist' ? 'active' : ''}" href="/pharmacist.html">Pharmacist Portal</a>
+          <a class="nav-link ${active === 'courier' ? 'active' : ''}" href="/courier.html">Courier Portal</a>
           ${
             user
               ? `

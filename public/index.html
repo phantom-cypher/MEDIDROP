@@ -13,12 +13,13 @@
     <section class="hero">
       <h1>MEDIDROP Pharmacy &amp; Delivery</h1>
       <p>
-        End-to-end medication ordering, pharmacist prescription verification, and delivery tracking
-        built with Express.js, SQLite, and role-based JWT authentication.
+        End-to-end medication ordering, pharmacist prescription verification, and live courier delivery
+        tracking built with Express.js, SQLite, and role-based JWT authentication.
       </p>
       <div style="display:flex;gap:0.75rem;flex-wrap:wrap;">
         <a class="btn btn-primary" href="/patient.html">Open Patient Portal</a>
         <a class="btn btn-outline" style="background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.28);" href="/pharmacist.html">Open Pharmacist Portal</a>
+        <a class="btn btn-outline" style="background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.28);" href="/courier.html">Open Courier Portal</a>
       </div>
     </section>
 
@@ -42,12 +43,12 @@
       </article>
 
       <article class="card">
-        <span class="badge badge-planned">Next Milestone</span>
+        <span class="badge badge-active">Active Module</span>
         <h2 style="margin:0.6rem 0 0.4rem;">Courier Delivery Tracking</h2>
-        <p style="margin:0;color:var(--ink-muted);font-size:0.92rem;">
-          Courier dispatch dashboard and live handoff updates (`assigned` &rarr; `delivered`).
-          Stub route: <code>src/routes/deliveries.js</code>.
+        <p style="margin:0 0 1rem;color:var(--ink-muted);font-size:0.92rem;">
+          Claim orders, assign couriers, and advance live delivery status from pickup to doorstep delivery.
         </p>
+        <a class="btn btn-outline btn-sm" href="/courier.html">Launch Courier Portal</a>
       </article>
     </section>
   </main>

@@ -1,13 +1,35 @@
 import { apiFetch, escapeHtml, formatPrice, showToast } from './api.js';
 import { initHeader } from './layout.js';
 
+const CART_KEY = 'medidrop_patient_cart_v1';
+const DELIVERY_STEPS = [
+  { key: 'assigned', label: 'Assigned' },
+  { key: 'picked_up', label: 'Picked Up' },
+  { key: 'in_transit', label: 'In Transit' },
+  { key: 'delivered', label: 'Delivered' },
+];
+
+function loadSavedCart() {
+  try {
+    const raw = localStorage.getItem(CART_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistCart(cart) {
+  localStorage.setItem(CART_KEY, JSON.stringify(cart));
+}
+
 const state = {
   user: null,
   medications: [],
   categories: [],
   prescriptions: [],
   orders: [],
-  cart: [],
+  cart: loadSavedCart(),
   q: '',
   category: 'All',
   rx: 'all',
@@ -15,6 +37,11 @@ const state = {
 };
 
 function addToCart(med) {
+  if (!state.user || state.user.role !== 'patient') {
+    showToast('Please sign in as a Patient to build an order', 'error');
+    window.location.href = '/auth.html?next=/patient.html';
+    return;
+  }
   const existing = state.cart.find((c) => c.medicationId === med.id);
   if (existing) {
     if (existing.quantity < med.stock) existing.quantity += 1;
@@ -28,8 +55,44 @@ function addToCart(med) {
       quantity: 1,
     });
   }
+  persistCart(state.cart);
   showToast(`Added ${med.name} to order`);
   renderSidebar();
+}
+
+function updateCartQty(medId, delta) {
+  const item = state.cart.find((c) => c.medicationId === medId);
+  if (!item) return;
+  const nextQty = item.quantity + delta;
+  if (nextQty <= 0) {
+    state.cart = state.cart.filter((c) => c.medicationId !== medId);
+  } else {
+    item.quantity = Math.min(item.stock || 30, nextQty);
+  }
+  persistCart(state.cart);
+  renderSidebar();
+}
+
+function renderDeliverySteps(status) {
+  const currentIdx = Math.max(
+    0,
+    DELIVERY_STEPS.findIndex((s) => s.key === status)
+  );
+  return `
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:0.25rem;margin-top:0.45rem;">
+      ${DELIVERY_STEPS.map((step, idx) => {
+        const done = idx <= currentIdx;
+        return `
+          <div style="text-align:center;">
+            <div style="height:5px;border-radius:999px;background:${done ? 'var(--brand)' : 'var(--border)'};margin-bottom:0.2rem;"></div>
+            <span style="font-size:0.7rem;font-weight:${done ? '700' : '500'};color:${done ? 'var(--brand-hover)' : 'var(--ink-muted)'};">
+              ${step.label}
+            </span>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
 }
 
 function renderCatalog() {
@@ -186,14 +249,19 @@ function renderSidebar() {
           state.cart.length === 0
             ? '<div style="color:var(--ink-muted);font-size:0.88rem;">Add OTC items or pharmacist-approved Rx medications to place an order.</div>'
             : `
-              <div style="display:grid;gap:0.5rem;margin-bottom:0.85rem;">
+              <div style="display:grid;gap:0.65rem;margin-bottom:0.85rem;">
                 ${state.cart
                   .map(
                     (c) => `
-                  <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.88rem;">
-                    <span>${escapeHtml(c.name)} &times; ${c.quantity}</span>
-                    <div style="display:flex;align-items:center;gap:0.45rem;">
-                      <strong>${formatPrice(c.price_cents * c.quantity)}</strong>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;font-size:0.88rem;">
+                    <div style="min-width:0;">
+                      <div style="font-weight:600;">${escapeHtml(c.name)}</div>
+                      <div style="color:var(--ink-muted);font-size:0.8rem;">${formatPrice(c.price_cents)} each</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:0.35rem;">
+                      <button class="btn btn-outline btn-sm cart-dec" data-id="${c.medicationId}" type="button">-</button>
+                      <span style="min-width:20px;text-align:center;font-weight:700;">${c.quantity}</span>
+                      <button class="btn btn-outline btn-sm cart-inc" data-id="${c.medicationId}" type="button">+</button>
                       <button class="btn btn-danger btn-sm remove-cart-btn" data-id="${c.medicationId}" type="button">&times;</button>
                     </div>
                   </div>
@@ -240,22 +308,22 @@ function renderSidebar() {
       </section>
 
       <section class="card">
-        <h2 style="margin:0 0 0.75rem;font-size:1.1rem;">My Orders</h2>
+        <h2 style="margin:0 0 0.75rem;font-size:1.1rem;">My Orders &amp; Delivery Tracking</h2>
         ${
           state.orders.length === 0
             ? '<div style="color:var(--ink-muted);font-size:0.88rem;">No orders placed yet.</div>'
             : `
-              <div style="display:grid;gap:0.65rem;">
+              <div style="display:grid;gap:0.75rem;">
                 ${state.orders
                   .map(
                     (o) => `
-                  <div style="padding:0.65rem;border-radius:var(--radius-sm);background:var(--surface-muted);font-size:0.85rem;">
-                    <div style="display:flex;justify-content:space-between;">
+                  <div style="padding:0.75rem;border-radius:var(--radius-sm);background:var(--surface-muted);font-size:0.85rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
                       <strong>Order #${o.id}</strong>
-                      <span class="badge badge-active">${escapeHtml(o.delivery_status || o.status)}</span>
+                      <strong>${formatPrice(o.total_cents)}</strong>
                     </div>
-                    <div style="color:var(--ink-muted);">${escapeHtml(o.delivery_address)}</div>
-                    <div style="margin-top:0.25rem;font-weight:700;">${formatPrice(o.total_cents)}</div>
+                    <div style="color:var(--ink-muted);margin-top:0.15rem;">${escapeHtml(o.delivery_address)}</div>
+                    ${renderDeliverySteps(o.delivery_status || 'assigned')}
                   </div>
                 `
                   )
@@ -267,10 +335,17 @@ function renderSidebar() {
     </div>
   `;
 
+  side.querySelectorAll('.cart-dec').forEach((btn) => {
+    btn.addEventListener('click', () => updateCartQty(Number(btn.dataset.id), -1));
+  });
+  side.querySelectorAll('.cart-inc').forEach((btn) => {
+    btn.addEventListener('click', () => updateCartQty(Number(btn.dataset.id), 1));
+  });
   side.querySelectorAll('.remove-cart-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = Number(btn.dataset.id);
       state.cart = state.cart.filter((c) => c.medicationId !== id);
+      persistCart(state.cart);
       renderSidebar();
     });
   });
@@ -291,6 +366,7 @@ function renderSidebar() {
           }),
         });
         state.cart = [];
+        persistCart(state.cart);
         showToast('Order placed!');
         await refreshPatientData();
       } catch (err) {
