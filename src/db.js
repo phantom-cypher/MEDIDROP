@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const bcrypt = require('bcryptjs');
 const { DatabaseSync } = require('node:sqlite');
@@ -97,8 +98,10 @@ function seedInitialData(db) {
  * @returns {DatabaseSync}
  */
 function initDatabase(dbPath) {
-  const resolvedPath =
-    dbPath || process.env.DB_PATH || path.join(__dirname, '..', 'data', 'medidrop.db');
+  const defaultPath = process.env.NETLIFY
+    ? path.join(os.tmpdir(), 'medidrop.db')
+    : path.join(__dirname, '..', 'data', 'medidrop.db');
+  const resolvedPath = dbPath || process.env.DB_PATH || defaultPath;
 
   if (resolvedPath !== ':memory:') {
     fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
